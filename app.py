@@ -119,13 +119,9 @@ def get_air_quality():
 
 @app.route('/')
 def index():
-    return render_template('index.html')
-
-@app.route('/weather')
-def weather():
     current, forecast, daily = get_weather()
     air_data = get_air_quality()
-    return render_template('weather.html', current = current, forecast = forecast, daily = daily, air_data = air_data)
+    return render_template('index.html', current = current, forecast = forecast, daily = daily, air_data = air_data)
 
 @app.route('/api/data')
 def api_data():
