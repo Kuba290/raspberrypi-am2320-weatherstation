@@ -274,12 +274,6 @@
         width: 100%;
       }
 
-      .chart-wrapper-forecast {
-        position: relative;
-        height: 400px;
-        width: 100%;
-      }
-
       .section-heading {
         font-size: 0.9rem;
         font-weight: 500;
@@ -409,6 +403,10 @@
 
       #hourtable tbody tr:last-child td {
         border-bottom: none;
+      }
+
+      #hourtable tbody tr.new-day td {
+        border-top: 2px solid rgba(56, 189, 248, 0.35);
       }
 
       .weather-icon-cell {
@@ -633,7 +631,7 @@
         <div class="chart-area">
           <h2 class="chart-title">Prognoza godzinowa</h2>
 
-          <div class="chart-wrapper-forecast">
+          <div class="chart-wrapper">
             <canvas id="forecastChart"></canvas>
           </div>
 
@@ -1019,6 +1017,17 @@
         return { name, icon: moon_icons[index] };
       }
 
+      function formatHourCell(parsedDate, rawTime) {
+        if (!parsedDate || Number.isNaN(parsedDate.getTime())) {
+          return rawTime ?? "--";
+        }
+        const day = String(parsedDate.getDate()).padStart(2, "0");
+        const month = String(parsedDate.getMonth() + 1).padStart(2, "0");
+        const hours = String(parsedDate.getHours()).padStart(2, "0");
+        const minutes = String(parsedDate.getMinutes()).padStart(2, "0");
+        return `${day}.${month} ${hours}:${minutes}`;
+      }
+
       function loadForecastFromTemplate() {
         const dataEl = document.getElementById("forecast-data");
         if (!dataEl) return;
@@ -1119,13 +1128,22 @@
                 item.weather_code,
                 item.is_day !== false && item.is_day !== 0
               );
-              chartLabels.push(item.time ?? "");
-              chartTemps.push(Number(item.temp));
-              chartPrecip.push(Number(item.precipitation ?? 0));
+              const parsedTime = item.time ? new Date(String(item.time).replace(" ", "T")) : null;
+              const isValidDate = parsedTime && !Number.isNaN(parsedTime.getTime());
+              const isMidnight = isValidDate && parsedTime.getHours() === 0 && parsedTime.getMinutes() === 0;
+
+              const tempVal = item.temp === null || item.temp === undefined ? NaN : Number(item.temp);
+              const precipVal = item.precipitation === null || item.precipitation === undefined ? 0 : Number(item.precipitation);
+
+              if (isValidDate) {
+                chartLabels.push(parsedTime);
+                chartTemps.push({ x: parsedTime, y: tempVal });
+                chartPrecip.push({ x: parsedTime, y: precipVal });
+              }
 
               return `
-                <tr>
-                  <td>${item.time ?? "--"}</td>
+                <tr class="${isMidnight ? "new-day" : ""}">
+                  <td title="${item.time ?? ""}">${formatHourCell(parsedTime, item.time)}</td>
                   <td>
                     <div class="weather-icon-cell">
                       <i class="wi ${fInfo.icon}"></i>
@@ -1164,14 +1182,17 @@
               chartArea: { top, bottom },
               scales: { x },
             } = chart;
+            const points = chart.data.datasets[0]?.data || [];
+
             ctx.save();
             ctx.strokeStyle = "rgba(148, 163, 184, 0.25)";
             ctx.lineWidth = 2;
             ctx.setLineDash([4, 4]);
 
-            chart.data.labels.forEach((label, index) => {
-              if (String(label).includes("00:00")) {
-                const xCoor = x.getPixelForValue(index);
+            points.forEach((pt) => {
+              const d = new Date(pt.x);
+              if (!Number.isNaN(d.getTime()) && d.getHours() === 0 && d.getMinutes() === 0) {
+                const xCoor = x.getPixelForValue(d.getTime());
                 ctx.beginPath();
                 ctx.moveTo(xCoor, top);
                 ctx.lineTo(xCoor, bottom);
@@ -1234,13 +1255,22 @@
             },
             scales: {
               x: {
+                type: "time",
                 border: { display: false },
                 grid: { display: false },
                 ticks: {
                   color: "#64748b",
-                  maxRotation: 90,
-                  minRotation: 90,
+                  maxRotation: 0,
+                  autoSkip: true,
+                  maxTicksLimit: 10,
                   padding: 8,
+                },
+                time: {
+                  tooltipFormat: "dd.MM HH:mm",
+                  displayFormats: {
+                    hour: "dd.MM HH:mm",
+                    day: "dd.MM",
+                  },
                 },
               },
               y: {
