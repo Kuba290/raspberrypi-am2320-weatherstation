@@ -557,6 +557,10 @@
         <section class="chart-area">
           <div class="chart-header">
             <h2 class="chart-title">Historia temperatury</h2>
+            <div style="font-size: 0.85rem; color: var(--text-secondary);">
+              Min: <strong id="tempMin" style="color: var(--text-primary);">--</strong>
+              Max: <strong id="tempMax" style="color: var(--text-primary);">--</strong>
+            </div>
           </div>
 
           <div class="chart-wrapper">
@@ -567,6 +571,10 @@
         <section class="chart-area">
           <div class="chart-header">
             <h2 class="chart-title">Historia wilgotności</h2>
+            <div style="font-size: 0.85rem; color: var(--text-secondary);">
+              Min: <strong id="humMin" style="color: var(--text-primary);">--</strong>
+              Max: <strong id="humMax" style="color: var(--text-primary);">--</strong>
+            </div>
           </div>
 
           <div class="chart-wrapper">
@@ -629,10 +637,16 @@
         </div>
 
         <div class="chart-area">
-          <h2 class="chart-title">Prognoza godzinowa</h2>
+          <h2 class="chart-title">Prognoza temperatury</h2>
 
           <div class="chart-wrapper">
-            <canvas id="forecastChart"></canvas>
+            <canvas id="forecastTempChart"></canvas>
+          </div>
+
+          <h2 class="chart-title">Prognoza opadów</h2>
+
+          <div class="chart-wrapper">
+            <canvas id="forecastPrecipChart"></canvas>
           </div>
 
           <div class="table-responsive">
@@ -667,7 +681,8 @@
       const navButtons = document.querySelectorAll(".nav-btn");
       const viewStation = document.getElementById("view-station");
       const viewForecast = document.getElementById("view-forecast");
-      let forecastChartInstance = null;
+      let forecastTempChartInstance = null;
+      let forecastPrecipChartInstance = null;
       let forecastLoaded = false;
 
       navButtons.forEach((btn) => {
@@ -685,8 +700,9 @@
             viewForecast.classList.remove("hidden");
             if (!forecastLoaded) {
               loadForecastFromTemplate();
-            } else if (forecastChartInstance) {
-              forecastChartInstance.resize();
+            } else {
+              if (forecastTempChartInstance) forecastTempChartInstance.resize();
+              if (forecastPrecipChartInstance) forecastPrecipChartInstance.resize();
             }
           }
         });
@@ -813,7 +829,7 @@
                 borderColor: color,
                 backgroundColor: gradient,
                 borderWidth: 2.5,
-                tension: 0.35,
+                tension: 0,
                 fill: true,
                 pointRadius: 0,
                 pointHoverRadius: 5,
@@ -864,6 +880,9 @@
               y: {
                 type: "linear",
                 position: "left",
+                afterFit(axis) {
+                  axis.width = 64;
+                },
                 border: { display: false },
                 grid: { color: "rgba(255, 255, 255, 0.05)" },
                 ticks: {
@@ -898,6 +917,9 @@
 
           updateCurrentConditions(data.current);
           const { tempSeries, humSeries } = buildSeries(data);
+          latestTempSeries = tempSeries;
+          latestHumSeries = humSeries;
+          updateRangeStats(selectedHours);
 
           if (!tempChart) {
             tempChart = createChart(
@@ -939,6 +961,7 @@
           btn.classList.add("active");
           selectedHours = parseInt(btn.dataset.hours, 10);
           applyRangeToCharts(selectedHours);
+          updateRangeStats(selectedHours);
         });
       });
 
@@ -1159,22 +1182,15 @@
             })
             .join("");
 
-          initForecastChart(chartLabels, chartTemps, chartPrecip);
+          initForecastCharts(chartLabels, chartTemps, chartPrecip);
           forecastLoaded = true;
         } catch (err) {
           console.error("Błąd odczytu prognozy z #forecast-data:", err);
         }
       }
 
-      function initForecastChart(labels, temps, precip) {
-        const canvas = document.getElementById("forecastChart");
-        if (!canvas || typeof Chart === "undefined") return;
-
-        if (forecastChartInstance) {
-          forecastChartInstance.destroy();
-        }
-
-        const dayBoundaryLines = {
+      function createDayBoundaryLinesPlugin() {
+        return {
           id: "dayBoundaryLines",
           afterDraw(chart) {
             const {
@@ -1203,13 +1219,72 @@
             ctx.restore();
           },
         };
+      }
 
-        const ctx = canvas.getContext("2d");
-        const grad = ctx.createLinearGradient(0, 0, 0, 300);
+      function initForecastCharts(labels, temps, precip) {
+        const tempCanvas = document.getElementById("forecastTempChart");
+        const precipCanvas = document.getElementById("forecastPrecipChart");
+        if (!tempCanvas || !precipCanvas || typeof Chart === "undefined") return;
+
+        if (forecastTempChartInstance) forecastTempChartInstance.destroy();
+        if (forecastPrecipChartInstance) forecastPrecipChartInstance.destroy();
+
+        const tempCtx = tempCanvas.getContext("2d");
+        const grad = tempCtx.createLinearGradient(0, 0, 0, 260);
         grad.addColorStop(0, "rgba(251, 146, 60, 0.22)");
         grad.addColorStop(1, "rgba(251, 146, 60, 0.0)");
 
-        forecastChartInstance = new Chart(ctx, {
+        const commonXScale = {
+          type: "time",
+          border: { display: false },
+          grid: { display: false },
+          afterBuildTicks(axis) {
+            const midnightTicks = [];
+            const seenDays = new Set();
+
+            for (const raw of labels) {
+              const d = new Date(raw);
+              if (Number.isNaN(d.getTime())) continue;
+              if (d.getHours() === 0 && d.getMinutes() === 0) {
+                const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+                if (!seenDays.has(key)) {
+                  seenDays.add(key);
+                  midnightTicks.push({ value: d.getTime() });
+                }
+              }
+            }
+
+            if (midnightTicks.length) {
+              axis.ticks = midnightTicks;
+            }
+          },
+          ticks: {
+            color: "#64748b",
+            maxRotation: 0,
+            autoSkip: false,
+            padding: 8,
+            callback(value) {
+              const d = new Date(value);
+              const day = String(d.getDate()).padStart(2, "0");
+              const month = String(d.getMonth() + 1).padStart(2, "0");
+              return `${day}.${month}`;
+            },
+          },
+          time: {
+            tooltipFormat: "dd.MM HH:mm",
+          },
+        };
+
+        const commonTooltip = {
+          backgroundColor: "rgba(15, 23, 42, 0.9)",
+          titleColor: "#f1f5f9",
+          bodyColor: "#cbd5e1",
+          padding: 12,
+          cornerRadius: 12,
+          displayColors: false,
+        };
+
+        forecastTempChartInstance = new Chart(tempCtx, {
           type: "line",
           data: {
             labels,
@@ -1222,60 +1297,33 @@
                 borderWidth: 2.5,
                 fill: true,
                 tension: 0.4,
-                yAxisID: "y",
                 pointRadius: 0,
                 pointHoverRadius: 5,
               },
-              {
-                label: "Opady (mm)",
-                data: precip,
-                type: "bar",
-                backgroundColor: "rgba(96, 165, 250, 0.45)",
-                borderRadius: 4,
-                yAxisID: "y1",
-              },
             ],
           },
-          plugins: [dayBoundaryLines],
+          plugins: [createDayBoundaryLinesPlugin()],
           options: {
             responsive: true,
             maintainAspectRatio: false,
             interaction: { mode: "index", intersect: false },
             plugins: {
-              legend: {
-                display: false,
-              },
+              legend: { display: false },
               tooltip: {
-                backgroundColor: "rgba(15, 23, 42, 0.9)",
-                titleColor: "#f1f5f9",
-                bodyColor: "#cbd5e1",
-                padding: 12,
-                cornerRadius: 12,
+                ...commonTooltip,
+                callbacks: {
+                  label: (ctx) => `${ctx.parsed.y}°C`,
+                },
               },
             },
             scales: {
-              x: {
-                type: "time",
-                border: { display: false },
-                grid: { display: false },
-                ticks: {
-                  color: "#64748b",
-                  maxRotation: 0,
-                  autoSkip: true,
-                  maxTicksLimit: 10,
-                  padding: 8,
-                },
-                time: {
-                  tooltipFormat: "dd.MM HH:mm",
-                  displayFormats: {
-                    hour: "dd.MM HH:mm",
-                    day: "dd.MM",
-                  },
-                },
-              },
+              x: commonXScale,
               y: {
                 type: "linear",
                 position: "left",
+                afterFit(axis) {
+                  axis.width = 64;
+                },
                 border: { display: false },
                 grid: { color: "rgba(255, 255, 255, 0.06)" },
                 ticks: {
@@ -1284,13 +1332,49 @@
                   callback: (val) => val + "°",
                 },
               },
-              y1: {
+            },
+          },
+        });
+
+        const precipCtx = precipCanvas.getContext("2d");
+        forecastPrecipChartInstance = new Chart(precipCtx, {
+          type: "bar",
+          data: {
+            labels,
+            datasets: [
+              {
+                label: "Opady (mm)",
+                data: precip,
+                backgroundColor: "rgba(96, 165, 250, 0.55)",
+                borderRadius: 4,
+              },
+            ],
+          },
+          plugins: [createDayBoundaryLinesPlugin()],
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            interaction: { mode: "index", intersect: false },
+            plugins: {
+              legend: { display: false },
+              tooltip: {
+                ...commonTooltip,
+                callbacks: {
+                  label: (ctx) => `${ctx.parsed.y} mm`,
+                },
+              },
+            },
+            scales: {
+              x: commonXScale,
+              y: {
                 type: "linear",
-                display: true,
-                position: "right",
+                position: "left",
+                afterFit(axis) {
+                  axis.width = 64;
+                },
                 min: 0,
                 border: { display: false },
-                grid: { drawOnChartArea: false },
+                grid: { color: "rgba(255, 255, 255, 0.06)" },
                 ticks: {
                   color: "#64748b",
                   padding: 8,
@@ -1300,6 +1384,57 @@
             },
           },
         });
+      }
+
+      let latestTempSeries = [];
+      let latestHumSeries = [];
+
+      function calcStatsForRange(series, hours) {
+        const startMs = getStartTimeMs(hours);
+        const values = series
+          .filter((pt) => pt.x instanceof Date && pt.x.getTime() >= startMs)
+          .map((pt) => Number(pt.y))
+          .filter((v) => !Number.isNaN(v));
+
+        if (!values.length) {
+          return { min: null, max: null};
+        }
+
+        let min = values[0];
+        let max = values[0];
+        let sum = 0;
+
+        for (const v of values) {
+          if (v < min) min = v;
+          if (v > max) max = v;
+          sum += v;
+        }
+
+        return {
+          min: Math.round(min * 10) / 10,
+          max: Math.round(max * 10) / 10
+        };
+      }
+
+      function formatStat(val, suffix) {
+        return val === null || val === undefined ? "--" : `${val}${suffix}`;
+      }
+
+      function updateRangeStats(hours) {
+        const tStats = calcStatsForRange(latestTempSeries, hours);
+        const hStats = calcStatsForRange(latestHumSeries, hours);
+
+        const tempMinEl = document.getElementById("tempMin");
+        const tempMaxEl = document.getElementById("tempMax");
+
+        const humMinEl = document.getElementById("humMin");
+        const humMaxEl = document.getElementById("humMax");
+
+        if (tempMinEl) tempMinEl.textContent = formatStat(tStats.min, "°C");
+        if (tempMaxEl) tempMaxEl.textContent = formatStat(tStats.max, "°C");
+
+        if (humMinEl) humMinEl.textContent = formatStat(hStats.min, "%");
+        if (humMaxEl) humMaxEl.textContent = formatStat(hStats.max, "%");
       }
 
       fetchAndUpdateStation();
